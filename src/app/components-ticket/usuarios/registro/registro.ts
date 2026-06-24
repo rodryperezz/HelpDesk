@@ -106,8 +106,8 @@ export class Registro {
       },
       (error: any) => {
         this.cargando = false;
-        console.error('Error al registrar', error);
-        this.mostrarNotificacion('danger', 'Error al conectar con el servidor.');
+        const msg = error.error?.mensaje || 'Error al conectar con el servidor.';
+        this.mostrarNotificacion('danger', msg);
       }
     );
   }

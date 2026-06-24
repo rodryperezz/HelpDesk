@@ -1,6 +1,7 @@
-import { Component, OnInit, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, OnInit, ChangeDetectorRef, HostListener, ViewChild, ElementRef } from '@angular/core';
 import { Router, NavigationEnd } from '@angular/router';
 import { filter } from 'rxjs/operators';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { TicketService } from './services-ticket/ticket-service';
 
 @Component({
@@ -16,48 +17,32 @@ export class App implements OnInit {
   mostrarDrawer: boolean = false;
   userData: any = null;
   rolUsuario: string = 'viewer';
-  userTeamsList: any[] = [];
 
   tickets: any[] = [];
+  usuarios: any[] = [];
   notificacion: { tipo: string; mensaje: string } | null = null;
   private timeoutId: any = null;
 
-  createForm: any = { title: '', description: '', priority: 'medium', teamId: null };
+  createForm: any = { title: '', description: '', priority: 'medium' };
   editMode: boolean = false;
   editTicketId: number | null = null;
   tabTickets: string = 'enviados';
 
   ticketSeleccionado: any = null;
-  ticketHistory: any[] = [];
 
-  // === Mi Equipo ===
-  tabEquipo: string = 'agentes';
-  usuarios: any[] = [];
-  teams: any[] = [];
-  teamMembersMap: any = {};
-  selectedTeamId: number | null = null;
-  showInviteModal: boolean = false;
-  inviteEmail: string = '';
-  inviteTeamId: number | null = null;
-  inviteRole: string = 'agent';
-  showTeamModal: boolean = false;
-  newTeamName: string = '';
-  newTeamMemberIds: number[] = [];
-  showAddMemberModal: boolean = false;
-  addMemberUserId: number | null = null;
-
-  // === Invitación pendiente ===
-  invitacionPendiente: any = null;
-
-  // === Notificaciones de asignación ===
-  notificacionesAsignadas: any[] = [];
-  mostrarPanelNotificaciones: boolean = false;
-  notificacionesVistas: Set<number> = new Set();
+  chatTicket: any = null;
+  chatMessages: any[] = [];
+  chatMessageText: string = '';
+  chatCargando: boolean = false;
+  chatSubiendoImagen: boolean = false;
+  @ViewChild('chatMessagesContainer') chatMessagesContainer!: ElementRef;
+  @ViewChild('chatImageInput') chatImageInput!: ElementRef;
 
   constructor(
     private cdr: ChangeDetectorRef,
     private router: Router,
-    private service: TicketService
+    private service: TicketService,
+    private sanitizer: DomSanitizer
   ) {}
 
   get esLanding(): boolean {
@@ -80,10 +65,6 @@ export class App implements OnInit {
     return this.esAdmin || this.esAgent;
   }
 
-  get puedeAsignarTicket(): boolean {
-    return this.esAdmin || this.esAgent;
-  }
-
   get inicialUsuario(): string {
     return this.usuario ? this.usuario.charAt(0).toUpperCase() : '?';
   }
@@ -93,22 +74,12 @@ export class App implements OnInit {
   }
 
   get ticketsVisibles(): any[] {
-    return this.tickets.filter(t => !t.isDeleted);
+    return this.tickets.filter(t => !t.isDeleted).map(t => ({ ...t, progress: t.progress ?? 0 }));
   }
 
   get ticketsEnviados(): any[] {
     if (!this.userData) return [];
     return this.ticketsVisibles.filter(t => t.createdById === this.userData.userId);
-  }
-
-  get ticketsRecibidos(): any[] {
-    if (!this.userData) return [];
-    const userId = this.userData.userId;
-    const userTeamIds = this.obtenerTeamIdsUsuario();
-    return this.ticketsVisibles.filter(t =>
-      t.assignedToId === userId ||
-      (userTeamIds.includes(t.teamId) && !t.assignedToId)
-    );
   }
 
   get totalEnviados(): number {
@@ -124,38 +95,22 @@ export class App implements OnInit {
     return Math.round((this.completados / this.totalEnviados) * 100);
   }
 
-  get notificacionesNoLeidas(): any[] {
-    if (!this.userData) return [];
-    return this.notificacionesAsignadas.filter(n => !this.notificacionesVistas.has(n.id));
-  }
-
-  private obtenerTeamIdsUsuario(): number[] {
-    const ids: number[] = [];
-
-    for (const teamId of Object.keys(this.teamMembersMap)) {
-      const members = this.teamMembersMap[teamId] || [];
-      if (members.some((m: any) => m.userId === this.userData?.userId || m.id === this.userData?.userId)) {
-        ids.push(Number(teamId));
-      }
-    }
-
-    if (this.userTeamsList && this.userTeamsList.length > 0) {
-      for (const team of this.userTeamsList) {
-        const tid = team.id || team.teamId;
-        if (tid && !ids.includes(tid)) {
-          ids.push(tid);
-        }
-      }
-    }
-
-    return ids;
-  }
-
   ngOnInit(): void {
     this.verificarSesion();
     this.router.events
       .pipe(filter(event => event instanceof NavigationEnd))
       .subscribe(() => this.verificarSesion());
+  }
+
+  private mapearRol(role: any): string {
+    console.log('[mapearRol app.ts] input RAW:', role, 'type:', typeof role);
+    if (role === 'user') return 'viewer';
+    const map: Record<string, string> = { '1': 'admin', '2': 'viewer', '3': 'agent' };
+    const mapped = map[String(role)];
+    if (mapped) { console.log('[mapearRol app.ts] mapped to:', mapped); return mapped; }
+    const fallback = (role || 'viewer').toString().toLowerCase();
+    console.log('[mapearRol app.ts] fallback to:', fallback);
+    return fallback;
   }
 
   private verificarSesion(): void {
@@ -164,76 +119,18 @@ export class App implements OnInit {
       this.usuario = sessionStorage.getItem('usuario') || '';
       const raw = sessionStorage.getItem('userData');
       this.userData = raw ? JSON.parse(raw) : null;
-      this.rolUsuario = (this.userData?.role || 'viewer').toLowerCase();
+      console.log('[verificarSesion] userData.role from storage:', this.userData?.role);
+      this.rolUsuario = this.mapearRol(this.userData?.role);
+      console.log('[verificarSesion] rolUsuario final:', this.rolUsuario);
       this.cargarTickets();
-      this.cargarUsuarios();
-      this.cargarTeams();
-      this.verificarInvitacionPendiente();
-      this.cargarUserTeams();
     }
     this.cdr.detectChanges();
-  }
-
-  // === INVITACIÓN PENDIENTE (usuario invitado) ===
-  verificarInvitacionPendiente(): void {
-    if (!this.token) return;
-    this.service.getMyPendingInvitation(this.token).subscribe({
-      next: (res: any) => {
-        this.invitacionPendiente = res?.invitacion || null;
-        this.cdr.detectChanges();
-      },
-      error: () => {
-        this.invitacionPendiente = null;
-      }
-    });
-  }
-
-  aceptarInvitacion(): void {
-    if (!this.invitacionPendiente?.id) return;
-    this.service.respondInvitation(this.invitacionPendiente.id, true, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Invitación aceptada. Bienvenido al equipo.');
-          this.invitacionPendiente = null;
-          this.cargarTeams();
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al aceptar la invitación.')
-    });
-  }
-
-  rechazarInvitacion(): void {
-    if (!this.invitacionPendiente?.id) return;
-    this.service.respondInvitation(this.invitacionPendiente.id, false, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Invitación rechazada.');
-          this.invitacionPendiente = null;
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al rechazar la invitación.')
-    });
-  }
-
-  // === USER TEAMS PARA DRAWER ===
-  cargarUserTeams(): void {
-    if (!this.userData?.userId || !this.token) return;
-    this.service.getUserTeams(this.userData.userId, this.token).subscribe({
-      next: (data: any) => {
-        this.userTeamsList = data || [];
-        this.cdr.detectChanges();
-      },
-      error: () => {}
-    });
   }
 
   // === SIDE DRAWER ===
   toggleDrawer(event: Event): void {
     event.stopPropagation();
     this.mostrarDrawer = !this.mostrarDrawer;
-    if (this.mostrarDrawer) {
-      this.cargarUserTeams();
-    }
     this.cdr.detectChanges();
   }
 
@@ -250,127 +147,13 @@ export class App implements OnInit {
   // === TICKETS ===
   cargarTickets(): void {
     if (!this.token) return;
-    this.service.getTickets(this.token).subscribe({
+    this.service.getTicketInbox(this.token).subscribe({
       next: (data: any) => {
         this.tickets = data || [];
-        this.detectarNuevasAsignaciones();
         this.cdr.detectChanges();
       },
       error: () => this.cdr.detectChanges()
     });
-  }
-
-  private detectarNuevasAsignaciones(): void {
-    if (!this.userData) return;
-    const userId = this.userData.userId;
-    const vistos = this.leerVistosStorage();
-
-    const misAsignados = this.ticketsVisibles.filter(t =>
-      t.assignedToId === userId && !t.isDeleted
-    );
-
-    for (const t of misAsignados) {
-      if (!vistos.has(t.id)) {
-        const yaExiste = this.notificacionesAsignadas.some(n => n.id === t.id);
-        if (!yaExiste) {
-          this.notificacionesAsignadas.unshift({
-            id: t.id,
-            title: t.title,
-            assignedByName: t.assignedToName || 'Sistema',
-            createdAt: t.createdAt,
-            priority: t.priority
-          });
-        }
-      }
-    }
-
-    this.notificacionesAsignadas.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-    if (this.notificacionesAsignadas.length > 0) {
-      const reciente = this.notificacionesAsignadas[0];
-      if (!vistos.has(reciente.id)) {
-        this.mostrarNotificacion('info', 'Nuevo ticket asignado: ' + reciente.title);
-      }
-    }
-  }
-
-  private leerVistosStorage(): Set<number> {
-    try {
-      const raw = sessionStorage.getItem('notificacionesVistas');
-      return new Set<number>(raw ? JSON.parse(raw) : []);
-    } catch {
-      return new Set<number>();
-    }
-  }
-
-  private guardarVistosStorage(): void {
-    sessionStorage.setItem('notificacionesVistas', JSON.stringify(Array.from(this.notificacionesVistas)));
-  }
-
-  togglePanelNotificaciones(event: Event): void {
-    event.stopPropagation();
-    this.mostrarPanelNotificaciones = !this.mostrarPanelNotificaciones;
-    if (!this.mostrarPanelNotificaciones) {
-      this.marcarNotificacionesLeidas();
-    }
-    this.cdr.detectChanges();
-  }
-
-  marcarNotificacionesLeidas(): void {
-    for (const n of this.notificacionesAsignadas) {
-      this.notificacionesVistas.add(n.id);
-    }
-    this.guardarVistosStorage();
-    this.cdr.detectChanges();
-  }
-
-  @HostListener('document:click', ['$event'])
-  onClickOutside(event: Event): void {
-    if (this.mostrarPanelNotificaciones) {
-      const target = event.target as HTMLElement;
-      if (!target.closest('.notif-panel-wrapper') && !target.closest('.notif-bell-btn')) {
-        this.mostrarPanelNotificaciones = false;
-        this.marcarNotificacionesLeidas();
-        this.cdr.detectChanges();
-      }
-    }
-  }
-
-  cargarUsuarios(): void {
-    if (!this.token) return;
-    this.service.getUsers(this.token).subscribe({
-      next: (data: any) => {
-        this.usuarios = data || [];
-        this.cdr.detectChanges();
-      },
-      error: () => {}
-    });
-  }
-
-  cargarTeams(): void {
-    if (!this.token) return;
-    this.service.getTeams(this.token).subscribe({
-      next: (data: any) => {
-        this.teams = data || [];
-        this.teams.forEach(t => this.cargarTeamMembers(t.id));
-        this.cdr.detectChanges();
-      },
-      error: () => {}
-    });
-  }
-
-  cargarTeamMembers(teamId: number): void {
-    this.service.getTeamMembers(teamId, this.token).subscribe({
-      next: (data: any) => {
-        this.teamMembersMap[teamId] = data || [];
-        this.cdr.detectChanges();
-      },
-      error: () => {}
-    });
-  }
-
-  getTeamMembers(teamId: number): any[] {
-    return this.teamMembersMap[teamId] || [];
   }
 
   // === NOTIFICACIONES ===
@@ -386,16 +169,10 @@ export class App implements OnInit {
 
   // === TICKET FORM ===
   resetForm(): void {
-    this.createForm = { title: '', description: '', priority: 'medium', teamId: null };
+    this.createForm = { title: '', description: '', priority: 'medium' };
     this.editMode = false;
     this.editTicketId = null;
     this.ticketSeleccionado = null;
-    this.ticketHistory = [];
-  }
-
-  get miembrosDelAreaSeleccionada(): any[] {
-    if (!this.createForm.teamId) return [];
-    return this.getTeamMembers(this.createForm.teamId);
   }
 
   crearTicket(): void {
@@ -408,14 +185,6 @@ export class App implements OnInit {
       description: this.createForm.description.trim(),
       priority: this.createForm.priority
     };
-
-    if (this.createForm.teamId) {
-      dto.teamId = this.createForm.teamId;
-    }
-
-    if (this.puedeAsignarTicket && this.createForm.assignedToId) {
-      dto.assignedToId = this.createForm.assignedToId;
-    }
 
     this.service.createTicket(dto, this.token).subscribe({
       next: (res: any) => {
@@ -438,13 +207,11 @@ export class App implements OnInit {
     this.createForm = {
       title: ticket.title,
       description: ticket.description,
-      priority: ticket.priority,
-      teamId: ticket.teamId || null
+      priority: ticket.priority
     };
     this.editMode = true;
     this.editTicketId = ticket.id;
     this.ticketSeleccionado = ticket;
-    this.cargarHistorialTicket(ticket.id);
     this.sidebarActiva = 'crear-ticket';
     this.cdr.detectChanges();
   }
@@ -517,65 +284,238 @@ export class App implements OnInit {
     });
   }
 
-  asignarTicket(ticket: any): void {
-    if (!this.userData) return;
-    this.service.assignTicket(ticket.id, this.userData.userId, this.token).subscribe({
+  // === USER MANAGEMENT (admin) ===
+  cargarUsuarios(): void {
+    if (!this.token) return;
+    this.service.getUsers(this.token).subscribe({
+      next: (data: any) => {
+        this.usuarios = Array.isArray(data) ? data : [];
+        this.cdr.detectChanges();
+      },
+      error: () => this.cdr.detectChanges()
+    });
+  }
+
+  cambiarRolUsuario(user: any, event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    const nuevoRol = select.value;
+    const anterior = user.Role;
+    if (!confirm(`¿Cambiar el rol de ${user.Username} a "${nuevoRol}"?`)) {
+      select.value = anterior;
+      return;
+    }
+    console.log('[cambiarRolUsuario] sending:', { userId: user.UserId || user.userId, nuevoRol, token: this.token?.slice(0, 20) + '...' });
+    this.service.updateUserRole(user.UserId || user.userId, nuevoRol, this.token).subscribe({
       next: (res: any) => {
-        if (res.estado) {
-          ticket.assignedToId = this.userData.userId;
-          this.notificacionesAsignadas.unshift({
-            id: ticket.id,
-            title: ticket.title,
-            assignedByName: this.userData.fullname || this.userData.username,
-            createdAt: new Date().toISOString(),
-            priority: ticket.priority
-          });
-          this.mostrarNotificacion('success', 'Ticket #' + ticket.id + ' asignado correctamente.');
+        if (res.estado !== false) {
+          user.Role = nuevoRol;
+          this.mostrarNotificacion('success', `Rol de ${user.Username} actualizado a "${nuevoRol}"`);
+        } else {
+          select.value = anterior;
+          this.mostrarNotificacion('danger', res.mensaje || 'Error al actualizar el rol.');
+        }
+        this.cdr.detectChanges();
+      },
+      error: (err: any) => {
+        select.value = anterior;
+        console.error('[cambiarRolUsuario] error:', err);
+        console.error('[cambiarRolUsuario] error.error:', err.error);
+        const msg = err.error?.mensaje || err.error?.title || 'Error al actualizar el rol.';
+        this.mostrarNotificacion('danger', msg);
+        this.cdr.detectChanges();
+      }
+    });
+  }
+
+  // === PROGRESO ===
+  esCoordinador(ticket: any): boolean {
+    return this.esAdmin || (ticket.assignedToUsername === this.usuario);
+  }
+
+  onProgresoChange(ticket: any, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const nuevoProgreso = parseInt(input.value, 10);
+    if (nuevoProgreso === 100 && ticket.status !== 'closed') {
+      const prev = ticket.progress || 0;
+      if (confirm('¿Quieres dar por finalizado el ticket?')) {
+        this.actualizarProgreso(ticket, 100, true);
+      } else {
+        input.value = prev.toString();
+      }
+    } else {
+      this.actualizarProgreso(ticket, nuevoProgreso, false);
+    }
+  }
+
+  private actualizarProgreso(ticket: any, progreso: number, cerrar: boolean): void {
+    const dto: any = {
+      title: ticket.title,
+      description: ticket.description,
+      priority: ticket.priority,
+      progress: progreso
+    };
+    if (cerrar) dto.status = 'closed';
+
+    this.service.updateTicket(ticket.id, dto, this.token).subscribe({
+      next: (res: any) => {
+        if (res.estado !== false) {
+          ticket.progress = progreso;
+          if (cerrar) {
+            ticket.status = 'closed';
+            this.mostrarNotificacion('success', 'Ticket finalizado correctamente.');
+          }
           this.cdr.detectChanges();
         } else {
-          this.mostrarNotificacion('danger', res.mensaje || 'Error al asignar el ticket.');
+          this.mostrarNotificacion('danger', res.mensaje || 'Error al actualizar el progreso.');
         }
       },
       error: (err: any) => {
-        const msg = err.error?.mensaje || err.error?.title || 'Error al conectar con el servidor.';
+        const msg = err.error?.mensaje || err.error?.title || 'Error al actualizar el progreso.';
         this.mostrarNotificacion('danger', msg);
       }
     });
   }
 
-  puedeAsignarTicketBtn(ticket: any): boolean {
-    if (!this.userData || this.esViewer) return false;
-    if (ticket.assignedToId) return false;
-    const userTeamIds = this.obtenerTeamIdsUsuario();
-    return userTeamIds.includes(ticket.teamId);
+  actualizarProgresoPreview(ticket: any, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    ticket.progress = parseInt(input.value, 10);
   }
 
-  cargarHistorialTicket(ticketId: number): void {
-    this.service.getTicketHistory(ticketId, this.token).subscribe({
+  // === CHAT ===
+  abrirChat(ticket: any, event?: Event): void {
+    if (event) event.stopPropagation();
+    this.chatTicket = ticket;
+    this.chatMessages = [];
+    this.chatMessageText = '';
+    this.chatCargando = true;
+    this.cdr.detectChanges();
+    this.cargarMensajes(ticket.id);
+  }
+
+  cerrarChat(): void {
+    this.chatTicket = null;
+    this.chatMessages = [];
+    this.chatMessageText = '';
+    this.chatCargando = false;
+    this.cdr.detectChanges();
+  }
+
+  cargarMensajes(ticketId: number): void {
+    if (!this.token) {
+      this.chatCargando = false;
+      this.cdr.detectChanges();
+      return;
+    }
+    this.service.getTicketMessages(ticketId, this.token).subscribe({
       next: (data: any) => {
-        this.ticketHistory = data || [];
+        this.chatMessages = Array.isArray(data) ? data : (data?.messages || []);
+        this.chatCargando = false;
         this.cdr.detectChanges();
+        setTimeout(() => this.scrollChatAlFinal(), 100);
       },
       error: () => {
-        this.ticketHistory = [];
+        this.chatCargando = false;
         this.cdr.detectChanges();
       }
     });
   }
 
-  verHistorial(ticket: any): void {
-    this.ticketSeleccionado = ticket;
-    this.sidebarActiva = 'historial-ticket';
-    this.service.getTicketHistory(ticket.id, this.token).subscribe({
-      next: (data: any) => {
-        this.ticketHistory = data || [];
+  enviarMensaje(): void {
+    const texto = this.chatMessageText?.trim();
+    if (!texto || !this.chatTicket) {
+      this.chatCargando = false;
+      return;
+    }
+    this.chatCargando = true;
+    this.service.sendTicketMessage(this.chatTicket.id, texto, this.token).subscribe({
+      next: (res: any) => {
+        if (res?.estado !== false) {
+          this.chatMessageText = '';
+          this.cargarMensajes(this.chatTicket.id);
+        } else {
+          this.mostrarNotificacion('danger', res.mensaje || 'Error al enviar el mensaje.');
+          this.chatCargando = false;
+        }
         this.cdr.detectChanges();
       },
-      error: () => {
-        this.ticketHistory = [];
+      error: (err: any) => {
+        const msg = err.error?.mensaje || err.error?.title || 'Error al enviar el mensaje.';
+        this.mostrarNotificacion('danger', msg);
+        this.chatCargando = false;
         this.cdr.detectChanges();
       }
     });
+  }
+
+  esMensajePropio(msg: any): boolean {
+    return msg.userId === this.userData?.userId;
+  }
+
+  // === IMAGEN EN CHAT ===
+  onImageSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    if (!input.files?.length) return;
+    const file = input.files[0];
+    if (!file.type.startsWith('image/')) {
+      this.mostrarNotificacion('danger', 'Solo se permiten imágenes.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      this.mostrarNotificacion('danger', 'La imagen no puede superar los 10 MB.');
+      return;
+    }
+    this.chatSubiendoImagen = true;
+    this.service.uploadTicketImage(this.chatTicket.id, file, this.token).subscribe({
+      next: (res: any) => {
+        const imageUrl = typeof res === 'string' ? res : (res?.imageUrl || res?.url || res?.data || '');
+        if (!imageUrl) {
+          this.mostrarNotificacion('danger', 'Error al obtener la URL de la imagen.');
+          this.chatSubiendoImagen = false;
+          return;
+        }
+        this.service.sendTicketMessage(this.chatTicket.id, imageUrl, this.token).subscribe({
+          next: () => {
+            this.chatSubiendoImagen = false;
+            this.cargarMensajes(this.chatTicket.id);
+          },
+          error: () => {
+            this.chatSubiendoImagen = false;
+            this.mostrarNotificacion('danger', 'Error al enviar la imagen.');
+          }
+        });
+      },
+      error: (err: any) => {
+        this.chatSubiendoImagen = false;
+        const msg = err.error?.mensaje || err.error?.title || 'Error al subir la imagen.';
+        this.mostrarNotificacion('danger', msg);
+      }
+    });
+    input.value = '';
+  }
+
+  // === LINKS E IMAGENES EN MENSAJES ===
+  formatearMensaje(content: string): SafeHtml {
+    if (!content) return '';
+    let html = content
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+    const urlPattern = /(https?:\/\/[^\s<]+)/gi;
+    html = html.replace(urlPattern, (url) => {
+      if (/\.(jpg|jpeg|png|gif|webp|svg|bmp)(\?.*)?$/i.test(url)) {
+        return `<img src="${url}" class="chat-img" alt="Imagen" />`;
+      }
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="chat-link">${url}</a>`;
+    });
+    return this.sanitizer.bypassSecurityTrustHtml(html.replace(/\n/g, '<br>'));
+  }
+
+  private scrollChatAlFinal(): void {
+    try {
+      const el = this.chatMessagesContainer?.nativeElement;
+      if (el) el.scrollTop = el.scrollHeight;
+    } catch {}
   }
 
   // === REFRESCO REACTIVO ===
@@ -583,214 +523,6 @@ export class App implements OnInit {
     this.tabTickets = tab;
     this.cargarTickets();
     this.cdr.detectChanges();
-  }
-
-  // === ROLES ===
-  cambiarRol(userId: number, newRole: string): void {
-    this.service.updateUserRole(userId, newRole, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Rol actualizado correctamente.');
-          this.cargarUsuarios();
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al actualizar el rol.')
-    });
-  }
-
-  // === DISPONIBILIDAD ===
-  cambiarDisponibilidad(userId: number, newAvailability: string): void {
-    if (!this.token) return;
-    this.service.updateUserAvailability(userId, newAvailability, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Disponibilidad actualizada.');
-          this.cargarUsuarios();
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al actualizar disponibilidad.')
-    });
-  }
-
-  toggleMiDisponibilidad(): void {
-    if (!this.userData) return;
-    const nueva = this.userData.availability === 'available' ? 'busy' : 'available';
-    this.service.updateUserAvailability(this.userData.userId, nueva, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.userData.availability = nueva;
-          sessionStorage.setItem('userData', JSON.stringify(this.userData));
-          this.mostrarNotificacion('success', nueva === 'available' ? 'Ahora aceptás tickets.' : 'Te marcaste como ocupado.');
-          this.cargarUsuarios();
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al actualizar disponibilidad.')
-    });
-  }
-
-  // === INVITACIONES (Admin) ===
-  abrirInviteModal(): void {
-    this.inviteEmail = '';
-    this.inviteTeamId = null;
-    this.inviteRole = 'agent';
-    this.showInviteModal = true;
-  }
-
-  cerrarInviteModal(): void {
-    this.showInviteModal = false;
-  }
-
-  enviarInvitacion(): void {
-    if (!this.inviteEmail) {
-      this.mostrarNotificacion('danger', 'Ingresá un correo electrónico.');
-      return;
-    }
-    this.service.inviteAgent(this.inviteEmail, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          if (this.inviteTeamId && res.userId) {
-            this.service.addTeamMember(this.inviteTeamId, res.userId, this.token).subscribe({
-              next: () => {
-                this.mostrarNotificacion('success', 'Invitación enviada y asignada al equipo.');
-                this.cerrarInviteModal();
-                this.cargarUsuarios();
-              },
-              error: () => {
-                this.mostrarNotificacion('success', 'Invitación enviada (error al asignar equipo).');
-                this.cerrarInviteModal();
-                this.cargarUsuarios();
-              }
-            });
-          } else {
-            this.mostrarNotificacion('success', 'Invitación enviada correctamente.');
-            this.cerrarInviteModal();
-            this.cargarUsuarios();
-          }
-        } else {
-          this.mostrarNotificacion('danger', res.mensaje || 'Error al enviar la invitación.');
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al conectar con el servidor.')
-    });
-  }
-
-  reenviarInvitacion(email: string): void {
-    this.service.resendInvitation(email, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Recordatorio enviado a ' + email);
-        } else {
-          this.mostrarNotificacion('danger', res.mensaje || 'Error al reenviar.');
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al conectar con el servidor.')
-    });
-  }
-
-  // === TEAMS ===
-  abrirTeamModal(): void {
-    this.newTeamName = '';
-    this.newTeamMemberIds = [];
-    this.showTeamModal = true;
-  }
-
-  cerrarTeamModal(): void {
-    this.showTeamModal = false;
-    this.newTeamMemberIds = [];
-  }
-
-  toggleNewTeamMember(userId: number): void {
-    const idx = this.newTeamMemberIds.indexOf(userId);
-    if (idx >= 0) {
-      this.newTeamMemberIds.splice(idx, 1);
-    } else {
-      this.newTeamMemberIds.push(userId);
-    }
-  }
-
-  crearTeam(): void {
-    if (!this.newTeamName) {
-      this.mostrarNotificacion('danger', 'Ingresá un nombre para el equipo.');
-      return;
-    }
-    this.service.createTeam({ name: this.newTeamName }, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          const teamId = res.id || res.teamId;
-          if (teamId && this.newTeamMemberIds.length > 0) {
-            let pendientes = this.newTeamMemberIds.length;
-            for (const uid of this.newTeamMemberIds) {
-              this.service.addTeamMember(teamId, uid, this.token).subscribe({
-                next: () => {
-                  pendientes--;
-                  if (pendientes === 0) {
-                    this.mostrarNotificacion('success', 'Equipo creado con miembros asignados.');
-                    this.cerrarTeamModal();
-                    this.cargarTeams();
-                  }
-                },
-                error: () => {
-                  pendientes--;
-                  if (pendientes === 0) {
-                    this.mostrarNotificacion('success', 'Equipo creado (algunos miembros no se pudieron asignar).');
-                    this.cerrarTeamModal();
-                    this.cargarTeams();
-                  }
-                }
-              });
-            }
-          } else {
-            this.mostrarNotificacion('success', 'Equipo creado correctamente.');
-            this.cerrarTeamModal();
-            this.cargarTeams();
-          }
-        } else {
-          this.mostrarNotificacion('danger', res.mensaje || 'Error al crear el equipo.');
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al conectar con el servidor.')
-    });
-  }
-
-  abrirAddMemberModal(teamId: number): void {
-    this.selectedTeamId = teamId;
-    this.addMemberUserId = null;
-    this.showAddMemberModal = true;
-  }
-
-  cerrarAddMemberModal(): void {
-    this.showAddMemberModal = false;
-    this.selectedTeamId = null;
-  }
-
-  agregarMiembroTeam(): void {
-    if (!this.selectedTeamId || !this.addMemberUserId) {
-      this.mostrarNotificacion('danger', 'Seleccioná un usuario.');
-      return;
-    }
-    this.service.addTeamMember(this.selectedTeamId, this.addMemberUserId, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Miembro agregado correctamente.');
-          this.cerrarAddMemberModal();
-          this.cargarTeamMembers(this.selectedTeamId!);
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al agregar miembro.')
-    });
-  }
-
-  quitarMiembroTeam(teamId: number, userId: number): void {
-    if (!confirm('¿Quitar este miembro del equipo?')) return;
-    this.service.removeTeamMember(teamId, userId, this.token).subscribe({
-      next: (res: any) => {
-        if (res.estado) {
-          this.mostrarNotificacion('success', 'Miembro quitado del equipo.');
-          this.cargarTeamMembers(teamId);
-        }
-      },
-      error: () => this.mostrarNotificacion('danger', 'Error al quitar miembro.')
-    });
   }
 
   // === LABELS ===
@@ -830,15 +562,7 @@ export class App implements OnInit {
     this.sidebarActiva = 'tus-tickets';
     this.mostrarDrawer = false;
     this.tickets = [];
-    this.usuarios = [];
-    this.teams = [];
-    this.teamMembersMap = {};
     this.ticketSeleccionado = null;
-    this.ticketHistory = [];
-    this.invitacionPendiente = null;
-    this.notificacionesAsignadas = [];
-    this.notificacionesVistas = new Set();
-    this.mostrarPanelNotificaciones = false;
     sessionStorage.removeItem('logueado');
     sessionStorage.removeItem('usuario');
     sessionStorage.removeItem('userData');
@@ -873,11 +597,10 @@ export class App implements OnInit {
       this.cargarTickets();
     } else if (opcion === 'crear-ticket') {
       this.resetForm();
-    } else if (opcion === 'mi-equipo') {
-      this.cargarUsuarios();
-      this.cargarTeams();
     } else if (opcion === 'historial-ticket') {
-      // keep current ticketSeleccionado
+        // keep current ticketSeleccionado
+    } else if (opcion === 'usuarios') {
+      this.cargarUsuarios();
     }
     this.cerrarDrawer();
     this.cdr.detectChanges();

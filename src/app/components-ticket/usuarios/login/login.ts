@@ -130,6 +130,17 @@ export class Login implements OnInit, OnDestroy {
 
 
   
+  private mapearRol(role: any): string {
+    console.log('[mapearRol login.ts] input RAW:', role, 'type:', typeof role);
+    if (role === 'user') return 'viewer';
+    const map: Record<string, string> = { '1': 'admin', '2': 'viewer', '3': 'agent' };
+    const mapped = map[String(role)];
+    if (mapped) { console.log('[mapearRol login.ts] mapped to:', mapped); return mapped; }
+    const fallback = (role || 'viewer').toString().toLowerCase();
+    console.log('[mapearRol login.ts] fallback to:', fallback);
+    return fallback;
+  }
+
   private decodeToken(token: string): any {
     try {
       const payload = token.split('.')[1];
@@ -169,15 +180,16 @@ export class Login implements OnInit, OnDestroy {
             sessionStorage.setItem('token', resultado.token);
             const decoded = this.decodeToken(resultado.token);
             if (decoded) {
-              const tokenRole = (decoded.role || decoded.rol || '').toLowerCase();
-              const apiRole = (resultado.role || '').toLowerCase();
+              const tokenRole = (decoded.role || decoded.rol || '').toString().toLowerCase();
+              const apiRole = (resultado.role || resultado.rol || '').toString().toLowerCase();
               if (tokenRole && apiRole && tokenRole !== apiRole) {
-                console.warn('[JWT] Rol del token no coincide con el de la API. Usando rol del token.');
+                console.warn('[JWT] Rol del token no coincide con el de la API. Usando rol de la API.');
               }
-              const finalRole = tokenRole || apiRole;
-              resultado.role = finalRole;
+              resultado.role = apiRole || tokenRole;
             }
           }
+          console.log('[login] resultado.role BEFORE mapping:', resultado.role, 'resultado.rol:', resultado.rol);
+          resultado.role = this.mapearRol(resultado.role);
           if (resultado.userId) {
             sessionStorage.setItem('userData', JSON.stringify({
               userId: resultado.userId,
@@ -196,8 +208,9 @@ export class Login implements OnInit, OnDestroy {
           this.manejarFallo();
         }
       },
-      error: (_err: any) => {
-        this.mostrarNotificacion('danger', 'Error al conectar con el servidor.');
+      error: (err: any) => {
+        const msg = err.error?.mensaje || 'Error al conectar con el servidor.';
+        this.mostrarNotificacion('danger', msg);
         this.manejarFallo();
       }
     });
