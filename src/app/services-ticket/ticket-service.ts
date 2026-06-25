@@ -12,6 +12,7 @@ export class TicketService {
   private urlAuth = environment.apiUrl + '/Auth/'
   private urlTicket = environment.apiUrl + '/Ticket/'
   private urlUser = environment.apiUrl + '/User/'
+  private urlArea = environment.apiUrl + '/Area/'
 
   private headers(token: string): { headers: HttpHeaders } {
     return { headers: new HttpHeaders({ 'Authorization': `Bearer ${token}` }) };
@@ -70,6 +71,11 @@ export class TicketService {
     return this.http.post(this.urlTicket + ticketId + '/images', formData, { headers })
   }
 
+  // === AREAS ===
+  getAreas(token: string) {
+    return this.http.get(this.urlArea, this.headers(token))
+  }
+
   // === USER MANAGEMENT ===
   getUsers(token: string) {
     return this.http.get(this.urlUser, this.headers(token))
@@ -77,5 +83,9 @@ export class TicketService {
 
   updateUserRole(userId: number, role: string, token: string) {
     return this.http.put(this.urlUser + userId + '/role', { role }, this.headers(token))
+  }
+
+  updateUserArea(userId: number, areaId: number | null, token: string) {
+    return this.http.put(this.urlUser + userId + '/area', { areaId }, this.headers(token))
   }
 }

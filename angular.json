@@ -21,9 +21,9 @@
       "prefix": "app",
       "architect": {
         "build": {
-          "builder": "@angular/build:application",
+          "builder": "@angular-devkit/build-angular:browser",
           "options": {
-            "browser": "src/main.ts",
+            "main": "src/main.ts",
             "tsConfig": "tsconfig.app.json",
             "polyfills": ["zone.js"],
             "assets": [
@@ -34,7 +34,10 @@
             ],
             "styles": [
               "src/styles.css"
-            ]
+            ],
+            "index": "src/index.html",
+            "outputPath": "dist",
+            "aot": true
           },
           "configurations": {
             "production": {
@@ -61,7 +64,7 @@
           "defaultConfiguration": "development"
         },
         "serve": {
-          "builder": "@angular/build:dev-server",
+          "builder": "@angular-devkit/build-angular:dev-server",
           "configurations": {
             "production": {
               "buildTarget": "app.blog:build:production"

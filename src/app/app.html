@@ -181,7 +181,7 @@
                 <tbody>
                   <tr *ngFor="let t of (tabTickets === 'enviados' ? ticketsVisibles : ticketsEnviados)">
                     <td class="td-id">{{ t.id }}</td>
-                    <td class="td-title">{{ t.title }}</td>
+                    <td class="td-title"><a class="td-title-link" (click)="verDetalleTicket(t)">{{ t.title }}</a></td>
                     <td class="td-progreso">
                       <div class="prog-bar-compact" [class.prog-completed]="t.status === 'closed'">
                         <div class="prog-track"><div class="prog-fill" [style.width.%]="t.progress || 0"></div></div>
@@ -189,9 +189,9 @@
                       </div>
                     </td>
                     <td>
-                      <span class="badge-estado" [ngClass]="t.status === 'closed' ? 'badge-completado' : 'badge-pendiente'">
-                        <i class="bi" [ngClass]="t.status === 'closed' ? 'bi-check-circle-fill' : 'bi-hourglass-split'"></i>
-                        {{ estadoLabel(t.status) }}
+                      <span class="badge-estado" [ngClass]="claseEstado(t)">
+                        <i class="bi" [ngClass]="(t.status || t.Status) === 'closed' ? 'bi-check-circle-fill' : 'bi-hourglass-split'"></i>
+                        {{ estadoLabel(t) }}
                       </span>
                     </td>
                     <td>
@@ -209,9 +209,7 @@
                       <button class="btn-action btn-action-chat" (click)="abrirChat(t, $event)" title="Chat">
                         <i class="bi bi-chat-dots"></i>
                       </button>
-                      <button class="btn-action btn-action-edit" *ngIf="puedeEditarBorrar" (click)="iniciarEdicion(t)" title="Editar">
-                        <i class="bi bi-pencil"></i>
-                      </button>
+
                       <button class="btn-action btn-action-delete" *ngIf="puedeEditarBorrar" (click)="eliminarTicket(t.id)" title="Eliminar">
                         <i class="bi bi-trash"></i>
                       </button>
@@ -225,6 +223,99 @@
                   </tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== DETALLE / EDITAR TICKET ===== -->
+      <div *ngIf="sidebarActiva === 'detalle-ticket' && ticketDetalle" class="content-section">
+        <h1 class="content-title">Ticket #{{ ticketDetalle.id || ticketDetalle.Id }}</h1>
+        <p class="content-subtitle">Detalle y edición del ticket</p>
+
+        <div class="form-card">
+          <div class="form-card-header">
+            <h3 class="form-card-title">DATOS DEL TICKET</h3>
+            <p class="form-card-subtitle">Información proporcionada por el usuario</p>
+          </div>
+          <div class="form-card-body">
+            <div class="detail-grid">
+              <div class="detail-field">
+                <span class="detail-label">Estado</span>
+                <span class="badge-estado" [ngClass]="claseEstado(ticketDetalle)">
+                  {{ estadoLabel(ticketDetalle) }}
+                </span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-label">Prioridad</span>
+                <span class="badge-prioridad" [ngClass]="'prioridad-' + (ticketDetalle.priority || ticketDetalle.Priority)">{{ prioridadLabel(ticketDetalle.priority || ticketDetalle.Priority) }}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-label">Autor</span>
+                <span class="detail-value">{{ ticketDetalle.createdByFullname || ticketDetalle.CreatedByFullname || ticketDetalle.createdByUsername || ticketDetalle.CreatedByUsername }}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-label">Asignado</span>
+                <span class="detail-value">{{ ticketDetalle.assignedToFullname || ticketDetalle.AssignedToFullname || ticketDetalle.assignedToUsername || ticketDetalle.AssignedToUsername || 'Sin asignar' }}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-label">Área</span>
+                <span class="detail-value">{{ ticketDetalle.areaName || ticketDetalle.AreaName || '—' }}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-label">Fecha de alta</span>
+                <span class="detail-value">{{ fechaLabel(ticketDetalle.createdAt || ticketDetalle.CreatedAt) }}</span>
+              </div>
+            </div>
+
+            <div class="detail-desc-section">
+              <span class="detail-label">Descripción del problema</span>
+              <div class="detail-desc-box">{{ ticketDetalle.description || ticketDetalle.Description }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-card mt-4" *ngIf="puedeEditarBorrar">
+          <div class="form-card-header">
+            <h3 class="form-card-title">EDITAR TICKET</h3>
+            <p class="form-card-subtitle">Modificá el título, asignado o área</p>
+          </div>
+          <div class="form-card-body">
+            <div class="form-group mb-3">
+              <label class="form-label">Título</label>
+              <input type="text" class="form-input" [(ngModel)]="detalleForm.title" />
+            </div>
+            <div class="form-row-2 mb-3">
+              <div class="form-group">
+                <label class="form-label">Asignado a</label>
+                <div class="select-wrapper">
+                  <select class="form-input" [(ngModel)]="detalleForm.assignedToId">
+                    <option [ngValue]="null">Sin asignar</option>
+                    <option *ngFor="let a of agentesFiltrados" [ngValue]="a.userId || a.UserId || a.id || a.Id">{{ a.fullname || a.Fullname || a.username || a.Username }}</option>
+                  </select>
+                  <i class="bi bi-chevron-down select-arrow"></i>
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Área</label>
+                <div class="select-wrapper">
+                  <select class="form-input" [(ngModel)]="detalleForm.area" (change)="onAreaChange()">
+                    <option [ngValue]="null">Sin área</option>
+                    <option *ngFor="let a of areas" [ngValue]="a.id || a.Id">{{ a.area_Name || a.Area_Name || a.name || a.Name }}</option>
+                  </select>
+                  <i class="bi bi-chevron-down select-arrow"></i>
+                </div>
+              </div>
+            </div>
+            <div class="form-footer">
+              <div class="d-flex gap-2">
+                <button class="btn-crear" (click)="guardarDetalleTicket()">
+                  <i class="bi bi-check-lg"></i> GUARDAR CAMBIOS
+                </button>
+                <button class="btn-crear btn-cancelar" (click)="cerrarDetalleTicket()">
+                  <i class="bi bi-x-lg"></i> VOLVER
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -256,6 +347,7 @@
                     <th>Nombre</th>
                     <th>Email</th>
                     <th>Rol</th>
+                    <th>Área</th>
                     <th>Activo</th>
                     <th>Acción</th>
                   </tr>
@@ -270,6 +362,12 @@
                       <span class="badge-role" [ngClass]="(u.role || u.Role) === 'admin' ? 'badge-admin' : (u.role || u.Role) === 'agent' ? 'badge-agent' : 'badge-viewer'">
                         {{ u.role || u.Role }}
                       </span>
+                    </td>
+                    <td>
+                      <select class="form-select form-select-sm" [value]="u.area ?? u.Area ?? u.areaId ?? u.AreaId ?? ''" (change)="cambiarAreaUsuario(u, $event)">
+                        <option value="">Sin área</option>
+                        <option *ngFor="let a of areas" [value]="a.id || a.Id">{{ a.area_Name || a.Area_Name || a.name || a.Name }}</option>
+                      </select>
                     </td>
                     <td>
                       <i class="bi" [ngClass]="(u.active || u.Active) ? 'bi-check-circle-fill text-success' : 'bi-x-circle-fill text-danger'"></i>
@@ -312,8 +410,8 @@
       <span class="chat-meta-item">
         <i class="bi bi-file-earmark-text me-1"></i>
         <span class="chat-meta-label">Estado:</span>
-        <span class="badge-estado" [ngClass]="chatTicket.status === 'closed' ? 'badge-completado' : 'badge-pendiente'">
-          {{ estadoLabel(chatTicket.status) }}
+        <span class="badge-estado" [ngClass]="claseEstado(chatTicket)">
+          {{ estadoLabel(chatTicket) }}
         </span>
       </span>
       <span class="chat-meta-item chat-meta-progreso">
@@ -329,7 +427,7 @@
         (input)="actualizarProgresoPreview(chatTicket, $event)" />
       <span class="prog-slider-label">{{ chatTicket.progress || 0 }}%</span>
     </div>
-    <div class="chat-messages" #chatMessagesContainer>
+    <div class="chat-messages">
       <div *ngIf="chatCargando && chatMessages.length === 0" class="chat-loading">
         <div class="spinner-border text-primary" role="status">
           <span class="visually-hidden">Cargando...</span>
@@ -351,13 +449,20 @@
         </div>
       </div>
     </div>
+    <div class="chat-typing" *ngIf="chatTypingUser && !chatCargando">
+      <i class="bi bi-pencil me-1"></i> {{ chatTypingUser }} está escribiendo...
+    </div>
     <div class="chat-input-area" *ngIf="chatTicket.status !== 'closed'">
-      <input #chatImageInput type="file" accept="image/*" class="chat-file-input" (change)="onImageSelected($event)" />
-      <button class="chat-img-btn" (click)="chatImageInput.click()" [disabled]="chatSubiendoImagen" title="Enviar imagen">
+      <input type="file" accept="image/*" class="chat-file-input" id="chatFileInput" (change)="onImageSelected($event)" />
+      <button class="chat-img-btn" (click)="triggerImageSelect()" [disabled]="chatSubiendoImagen" title="Adjuntar imagen">
         <i class="bi" [ngClass]="chatSubiendoImagen ? 'bi-arrow-repeat spinner' : 'bi-image'"></i>
       </button>
-      <input type="text" class="chat-input" placeholder="Escribí tu mensaje..." [(ngModel)]="chatMessageText" (keydown.enter)="enviarMensaje()" [disabled]="chatCargando || chatSubiendoImagen" />
-      <button class="chat-send-btn" (click)="enviarMensaje()" [disabled]="!chatMessageText.trim() || chatCargando || chatSubiendoImagen">
+      <div *ngIf="chatImagePreviewUrl" class="chat-img-preview">
+        <img [src]="chatImagePreviewUrl" class="chat-img-thumb" />
+        <button class="chat-img-remove" (click)="removerImagenSeleccionada()">&times;</button>
+      </div>
+      <input type="text" class="chat-input" placeholder="Escribí tu mensaje..." [(ngModel)]="chatMessageText" (keyup)="onChatInput()" (keydown.enter)="enviarMensaje()" [disabled]="chatCargando || chatSubiendoImagen" />
+      <button class="chat-send-btn" (click)="enviarMensaje()" [class.btn-disabled]="(!chatMessageText.trim() && !chatSelectedImage) || chatCargando" [disabled]="(!chatMessageText.trim() && !chatSelectedImage) || chatCargando">
         <i class="bi bi-send-fill"></i>
       </button>
     </div>

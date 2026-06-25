@@ -1,8 +1,11 @@
-import { Component, OnInit, ChangeDetectorRef, HostListener, ViewChild, ElementRef } from '@angular/core';
+import { Component, OnInit, ChangeDetectorRef, HostListener, NgZone } from '@angular/core';
 import { Router, NavigationEnd } from '@angular/router';
 import { filter } from 'rxjs/operators';
-import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { of } from 'rxjs';
+import { environment } from '../environments/environment';
+import { DomSanitizer, SafeHtml, SafeUrl } from '@angular/platform-browser';
 import { TicketService } from './services-ticket/ticket-service';
+import * as signalR from '@microsoft/signalr';
 
 @Component({
   selector: 'app-root',
@@ -29,20 +32,45 @@ export class App implements OnInit {
   tabTickets: string = 'enviados';
 
   ticketSeleccionado: any = null;
+  ticketDetalle: any = null;
+  agentes: any[] = [];
+  areas: any[] = [];
+  detalleForm: any = { title: '', assignedToId: null, area: null };
+
+  get agentesFiltrados(): any[] {
+    const areaSel = this.detalleForm?.area;
+    return this.agentes.filter(u => {
+      const role = (u.role || u.Role || '').toLowerCase();
+      if (role === 'viewer') return false;
+      if (role === 'admin') return true;
+      if (!areaSel) return true;
+      const userArea = u.area ?? u.Area ?? u.areaId ?? u.AreaId ?? u.teamId ?? u.TeamId;
+      return userArea != null && userArea == areaSel;
+    });
+  }
 
   chatTicket: any = null;
   chatMessages: any[] = [];
   chatMessageText: string = '';
   chatCargando: boolean = false;
   chatSubiendoImagen: boolean = false;
-  @ViewChild('chatMessagesContainer') chatMessagesContainer!: ElementRef;
-  @ViewChild('chatImageInput') chatImageInput!: ElementRef;
+  chatSelectedImage: File | null = null;
+  chatImagePreviewUrl: any = null;
+  private hubConnection: signalR.HubConnection | null = null;
+  chatTypingUser: string | null = null;
+  private typingTimeout: any = null;
+  private typingSendTimer: any = null;
+  private lastTypingSent: number = 0;
+  private chatPollingTimer: any = null;
+  // chatMessagesContainer removed (use querySelector)
+  // fileInput replaced with getElementById
 
   constructor(
     private cdr: ChangeDetectorRef,
     private router: Router,
     private service: TicketService,
-    private sanitizer: DomSanitizer
+    private sanitizer: DomSanitizer,
+    private ngZone: NgZone
   ) {}
 
   get esLanding(): boolean {
@@ -284,9 +312,110 @@ export class App implements OnInit {
     });
   }
 
+  // === TICKET DETAIL ===
+  verDetalleTicket(ticket: any): void {
+    this.sidebarActiva = 'detalle-ticket';
+    this.ticketDetalle = null;
+    this.detalleForm = { title: '', assignedToId: null, area: null };
+    this.service.getTicketDetail(ticket.id || ticket.Id, this.token).subscribe({
+      next: (data: any) => {
+        this.ticketDetalle = data;
+        this.detalleForm.title = data.title || data.Title || '';
+        this.detalleForm.assignedToId = data.assignedToId ?? data.AssignedToId ?? null;
+        this.detalleForm.area = data.area ?? data.Area ?? null;
+        this.cdr.detectChanges();
+      },
+      error: () => {
+        this.mostrarNotificacion('danger', 'Error al cargar el detalle del ticket.');
+        this.sidebarActiva = 'tus-tickets';
+        this.cdr.detectChanges();
+      }
+    });
+    this.cargarAreas();
+    this.cargarAgentes();
+    this.cerrarDrawer();
+    this.cdr.detectChanges();
+  }
+
+  onAreaChange(): void {
+    const areaSel = this.detalleForm?.area;
+    if (areaSel && this.detalleForm?.assignedToId) {
+      const asignadoValido = this.agentesFiltrados.some(a => {
+        const id = a.userId || a.UserId || a.id || a.Id;
+        return id == this.detalleForm.assignedToId;
+      });
+      if (!asignadoValido) {
+        this.detalleForm.assignedToId = null;
+      }
+    }
+  }
+
+  guardarDetalleTicket(): void {
+    if (!this.ticketDetalle) return;
+    const id = this.ticketDetalle.id || this.ticketDetalle.Id;
+    const dto: any = {};
+    if (this.detalleForm.title?.trim()) dto.title = this.detalleForm.title.trim();
+    if (this.detalleForm.assignedToId !== null && this.detalleForm.assignedToId !== undefined) dto.assignedToId = this.detalleForm.assignedToId;
+    else dto.assignedToId = null;
+    if (this.detalleForm.area !== null && this.detalleForm.area !== undefined) dto.area = this.detalleForm.area;
+    else dto.area = null;
+    if (!dto.title) {
+      this.mostrarNotificacion('danger', 'El título no puede estar vacío.');
+      return;
+    }
+    this.service.updateTicket(id, dto, this.token).subscribe({
+      next: (res: any) => {
+        if (res.estado !== false) {
+          this.mostrarNotificacion('success', 'Ticket actualizado correctamente.');
+          this.cerrarDetalleTicket();
+          this.cargarTickets();
+        } else {
+          this.mostrarNotificacion('danger', res.mensaje || 'Error al actualizar el ticket.');
+        }
+        this.cdr.detectChanges();
+      },
+      error: (err: any) => {
+        const msg = err.error?.mensaje || err.error?.title || 'Error al actualizar el ticket.';
+        this.mostrarNotificacion('danger', msg);
+        this.cdr.detectChanges();
+      }
+    });
+  }
+
+  cerrarDetalleTicket(): void {
+    this.ticketDetalle = null;
+    this.detalleForm = { title: '', assignedToId: null, area: null };
+    this.sidebarActiva = 'tus-tickets';
+    this.cdr.detectChanges();
+  }
+
+  private cargarAreas(): void {
+    if (!this.token) return;
+    this.service.getAreas(this.token).subscribe({
+      next: (data: any) => {
+        this.areas = Array.isArray(data) ? data : [];
+        this.cdr.detectChanges();
+      },
+      error: () => this.cdr.detectChanges()
+    });
+  }
+
+  private cargarAgentes(): void {
+    if (!this.token) return;
+    this.service.getUsers(this.token).subscribe({
+      next: (data: any) => {
+        const users = Array.isArray(data) ? data : [];
+        this.agentes = users;
+        this.cdr.detectChanges();
+      },
+      error: () => this.cdr.detectChanges()
+    });
+  }
+
   // === USER MANAGEMENT (admin) ===
   cargarUsuarios(): void {
     if (!this.token) return;
+    this.cargarAreas();
     this.service.getUsers(this.token).subscribe({
       next: (data: any) => {
         this.usuarios = Array.isArray(data) ? data : [];
@@ -321,6 +450,36 @@ export class App implements OnInit {
         console.error('[cambiarRolUsuario] error:', err);
         console.error('[cambiarRolUsuario] error.error:', err.error);
         const msg = err.error?.mensaje || err.error?.title || 'Error al actualizar el rol.';
+        this.mostrarNotificacion('danger', msg);
+        this.cdr.detectChanges();
+      }
+    });
+  }
+
+  cambiarAreaUsuario(user: any, event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    const nuevoAreaId = select.value === '' ? null : Number(select.value);
+    const userId = user.UserId || user.userId;
+    const areaAnterior = user.area ?? user.Area ?? user.areaId ?? user.AreaId ?? null;
+    this.service.updateUserArea(userId, nuevoAreaId, this.token).subscribe({
+      next: (res: any) => {
+        if (res.estado !== false) {
+          user.area = nuevoAreaId;
+          user.Area = nuevoAreaId;
+          user.areaId = nuevoAreaId;
+          user.AreaId = nuevoAreaId;
+          this.mostrarNotificacion('success', `Área de ${user.Username || user.username} actualizada.`);
+        } else {
+          select.value = areaAnterior == null ? '' : String(areaAnterior);
+          this.mostrarNotificacion('danger', res.mensaje || 'Error al actualizar el área.');
+        }
+        this.cdr.detectChanges();
+      },
+      error: (err: any) => {
+        select.value = areaAnterior == null ? '' : String(areaAnterior);
+        console.error('[cambiarAreaUsuario] error:', err);
+        console.error('[cambiarAreaUsuario] error.error:', err.error);
+        const msg = err.error?.mensaje || err.error?.title || 'Error al actualizar el área.';
         this.mostrarNotificacion('danger', msg);
         this.cdr.detectChanges();
       }
@@ -388,16 +547,94 @@ export class App implements OnInit {
     this.chatMessages = [];
     this.chatMessageText = '';
     this.chatCargando = true;
+    this.chatSubiendoImagen = false;
+    this.chatSelectedImage = null;
+    this.chatImagePreviewUrl = null;
+    this.chatTypingUser = null;
     this.cdr.detectChanges();
-    this.cargarMensajes(ticket.id);
+    console.log('[chat] abrirChat ticketId:', ticket.id || ticket.Id);
+    const ticketId = ticket.id || ticket.Id;
+    this.conectarHub(ticketId);
+    this.cargarMensajes(ticketId);
+    setTimeout(() => {
+      if (this.chatCargando) {
+        console.warn('[chat] timeout: forzando chatCargando = false');
+        this.chatCargando = false;
+        this.cdr.detectChanges();
+      }
+    }, 10000);
+    this.iniciarPollingChat(ticketId);
   }
 
   cerrarChat(): void {
+    this.detenerPollingChat();
+    this.desconectarHub();
     this.chatTicket = null;
     this.chatMessages = [];
     this.chatMessageText = '';
     this.chatCargando = false;
+    this.chatTypingUser = null;
+    this.removerImagenSeleccionada();
     this.cdr.detectChanges();
+  }
+
+  private conectarHub(ticketId: number): void {
+    this.desconectarHub();
+    const apiBase = environment.apiUrl.replace('/api/v1', '');
+    this.hubConnection = new signalR.HubConnectionBuilder()
+      .withUrl(`${apiBase}/hubs/chat?access_token=${this.token}`)
+      .withAutomaticReconnect()
+      .build();
+
+    this.hubConnection.on('ReceiveMessage', (msg: any) => {
+      this.ngZone.run(() => {
+        if (!this.chatMessages.find(m => m.id === msg.id)) {
+          this.chatMessages = [...this.chatMessages, msg];
+          this.cdr.detectChanges();
+          setTimeout(() => this.scrollChatAlFinal(), 100);
+        }
+      });
+    });
+
+    this.hubConnection.on('UserTyping', (data: any) => {
+      this.ngZone.run(() => {
+        if (data.userId !== this.userData?.userId) {
+          this.chatTypingUser = data.username;
+          this.cdr.detectChanges();
+          if (this.typingTimeout) clearTimeout(this.typingTimeout);
+          this.typingTimeout = setTimeout(() => {
+            this.chatTypingUser = null;
+            this.cdr.detectChanges();
+          }, 3000);
+        }
+      });
+    });
+
+    this.hubConnection.onreconnected(() => {
+      console.log('[chat] SignalR reconectado, recargando mensajes...');
+      if (this.chatTicket) {
+        this.cargarMensajes(this.chatTicket.id || this.chatTicket.Id);
+      }
+    });
+
+    this.hubConnection.start().catch(err => console.error('[chat] Error conectando SignalR:', err));
+  }
+
+  private desconectarHub(): void {
+    if (this.hubConnection) {
+      this.hubConnection.stop().catch(() => {});
+      this.hubConnection = null;
+    }
+    if (this.typingTimeout) {
+      clearTimeout(this.typingTimeout);
+      this.typingTimeout = null;
+    }
+    if (this.typingSendTimer) {
+      clearTimeout(this.typingSendTimer);
+      this.typingSendTimer = null;
+    }
+    this.lastTypingSent = 0;
+    this.chatTypingUser = null;
   }
 
   cargarMensajes(ticketId: number): void {
@@ -406,44 +643,100 @@ export class App implements OnInit {
       this.cdr.detectChanges();
       return;
     }
+    console.log('[chat] cargarMensajes ticketId:', ticketId);
     this.service.getTicketMessages(ticketId, this.token).subscribe({
       next: (data: any) => {
-        this.chatMessages = Array.isArray(data) ? data : (data?.messages || []);
+        console.log('[chat] mensajes recibidos:', Array.isArray(data) ? data.length : 'otro', data);
+        const nuevos = Array.isArray(data) ? data : (data?.messages || []);
+        for (const msg of nuevos) {
+          if (!this.chatMessages.find(m => m.id === msg.id)) {
+            this.chatMessages = [...this.chatMessages, msg];
+          }
+        }
         this.chatCargando = false;
         this.cdr.detectChanges();
         setTimeout(() => this.scrollChatAlFinal(), 100);
       },
-      error: () => {
+      error: (err: any) => {
+        console.error('[chat] error cargarMensajes:', err);
         this.chatCargando = false;
         this.cdr.detectChanges();
       }
     });
   }
 
+  private iniciarPollingChat(ticketId: number): void {
+    this.detenerPollingChat();
+    this.chatPollingTimer = setInterval(() => {
+      this.cargarMensajes(ticketId);
+    }, 5000);
+  }
+
+  private detenerPollingChat(): void {
+    if (this.chatPollingTimer) {
+      clearInterval(this.chatPollingTimer);
+      this.chatPollingTimer = null;
+    }
+  }
+
   enviarMensaje(): void {
+    console.log('[chat] enviarMensaje llamado');
     const texto = this.chatMessageText?.trim();
-    if (!texto || !this.chatTicket) {
-      this.chatCargando = false;
+    if ((!texto && !this.chatSelectedImage) || !this.chatTicket) {
+      console.log('[chat] enviarMensaje: sin contenido ni imagen');
       return;
     }
-    this.chatCargando = true;
-    this.service.sendTicketMessage(this.chatTicket.id, texto, this.token).subscribe({
+    this.chatSubiendoImagen = !!this.chatSelectedImage;
+    this.cdr.detectChanges();
+
+    const done = () => {
+      this.chatMessageText = '';
+      this.removerImagenSeleccionada();
+      this.chatSubiendoImagen = false;
+      this.cdr.detectChanges();
+      setTimeout(() => this.scrollChatAlFinal(), 200);
+    };
+    const fail = (msg: string) => {
+      this.mostrarNotificacion('danger', msg);
+      this.chatSubiendoImagen = false;
+      this.cdr.detectChanges();
+    };
+
+    if (!this.chatSelectedImage) {
+      console.log('[chat] enviando solo texto');
+      this.service.sendTicketMessage(this.chatTicket.id, texto!, this.token).subscribe({
+        next: () => { console.log('[chat] texto enviado ok'); done(); },
+        error: (err: any) => { console.error('[chat] error al enviar texto:', err); fail('Error al enviar.'); }
+      });
+      return;
+    }
+
+    console.log('[chat] enviando imagen...');
+    this.service.uploadTicketImage(this.chatTicket.id, this.chatSelectedImage, this.token).subscribe({
       next: (res: any) => {
-        if (res?.estado !== false) {
-          this.chatMessageText = '';
-          this.cargarMensajes(this.chatTicket.id);
-        } else {
-          this.mostrarNotificacion('danger', res.mensaje || 'Error al enviar el mensaje.');
-          this.chatCargando = false;
-        }
-        this.cdr.detectChanges();
+        const imageUrl = res ? (typeof res === 'string' ? res : res?.imageUrl || '') : null;
+        const apiBase = environment.apiUrl.replace('/api/v1', '');
+        const fullImageUrl = imageUrl ? apiBase + imageUrl : null;
+        if (!fullImageUrl) { fail('Error al obtener la URL.'); return; }
+
+        console.log('[chat] imagen subida, url:', fullImageUrl);
+        this.service.sendTicketMessage(this.chatTicket.id, fullImageUrl, this.token).subscribe({
+          next: () => {
+            if (texto) {
+              console.log('[chat] enviando texto despues de imagen');
+              this.service.sendTicketMessage(this.chatTicket.id, texto, this.token).subscribe({
+                next: () => { console.log('[chat] todo enviado ok'); done(); },
+                error: (err: any) => { console.error('[chat] error al enviar texto:', err); fail('Error al enviar.'); }
+              });
+            } else {
+              console.log('[chat] imagen enviada, sin texto');
+              done();
+            }
+          },
+          error: (err: any) => { console.error('[chat] error al enviar imagen-msg:', err); fail('Error al enviar.'); }
+        });
       },
-      error: (err: any) => {
-        const msg = err.error?.mensaje || err.error?.title || 'Error al enviar el mensaje.';
-        this.mostrarNotificacion('danger', msg);
-        this.chatCargando = false;
-        this.cdr.detectChanges();
-      }
+      error: (err: any) => { console.error('[chat] error al subir imagen:', err); fail('Error al subir la imagen.'); }
     });
   }
 
@@ -451,46 +744,41 @@ export class App implements OnInit {
     return msg.userId === this.userData?.userId;
   }
 
+  triggerImageSelect(): void {}
+
   // === IMAGEN EN CHAT ===
-  onImageSelected(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    if (!input.files?.length) return;
-    const file = input.files[0];
-    if (!file.type.startsWith('image/')) {
-      this.mostrarNotificacion('danger', 'Solo se permiten imágenes.');
+  onImageSelected(e: Event): void {
+    if (!(e.target as any)?.files?.length) { return; }
+    const fl = (e.target as any).files[0];
+    if (!fl.type.startsWith('image/') || fl.size > 10485760) {
+      this.mostrarNotificacion('danger', fl.type.startsWith('image/') ? 'La imagen no puede superar los 10 MB.' : 'Solo se permiten imágenes.');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      this.mostrarNotificacion('danger', 'La imagen no puede superar los 10 MB.');
-      return;
-    }
-    this.chatSubiendoImagen = true;
-    this.service.uploadTicketImage(this.chatTicket.id, file, this.token).subscribe({
-      next: (res: any) => {
-        const imageUrl = typeof res === 'string' ? res : (res?.imageUrl || res?.url || res?.data || '');
-        if (!imageUrl) {
-          this.mostrarNotificacion('danger', 'Error al obtener la URL de la imagen.');
-          this.chatSubiendoImagen = false;
-          return;
-        }
-        this.service.sendTicketMessage(this.chatTicket.id, imageUrl, this.token).subscribe({
-          next: () => {
-            this.chatSubiendoImagen = false;
-            this.cargarMensajes(this.chatTicket.id);
-          },
-          error: () => {
-            this.chatSubiendoImagen = false;
-            this.mostrarNotificacion('danger', 'Error al enviar la imagen.');
-          }
-        });
-      },
-      error: (err: any) => {
-        this.chatSubiendoImagen = false;
-        const msg = err.error?.mensaje || err.error?.title || 'Error al subir la imagen.';
-        this.mostrarNotificacion('danger', msg);
+    this.chatSelectedImage = fl;
+    this.chatImagePreviewUrl = this.sanitizer.bypassSecurityTrustUrl(URL.createObjectURL(fl));
+    try { (document.getElementById('chatFileInput') as any).value = ''; } catch(_e) {}
+  }
+
+  removerImagenSeleccionada(): void {
+    try { URL.revokeObjectURL(this.chatImagePreviewUrl as any); } catch(_e) {}
+    this.chatSelectedImage = null;
+    this.chatImagePreviewUrl = null;
+  }
+
+  onChatInput(): void {
+    this.cdr.detectChanges();
+    if (!this.hubConnection || !this.chatTicket) return;
+    const now = Date.now();
+    if (this.chatMessageText.trim()) {
+      if (now - this.lastTypingSent > 2000) {
+        this.lastTypingSent = now;
+        this.hubConnection.invoke('NotifyTyping', this.chatTicket.id || this.chatTicket.Id).catch(() => {});
       }
-    });
-    input.value = '';
+      if (this.typingSendTimer) clearTimeout(this.typingSendTimer);
+      this.typingSendTimer = setTimeout(() => {
+        this.lastTypingSent = 0;
+      }, 3000);
+    }
   }
 
   // === LINKS E IMAGENES EN MENSAJES ===
@@ -513,7 +801,7 @@ export class App implements OnInit {
 
   private scrollChatAlFinal(): void {
     try {
-      const el = this.chatMessagesContainer?.nativeElement;
+      const el = document.querySelector('.chat-messages');
       if (el) el.scrollTop = el.scrollHeight;
     } catch {}
   }
@@ -526,9 +814,20 @@ export class App implements OnInit {
   }
 
   // === LABELS ===
-  estadoLabel(status: string): string {
-    const map: any = { open: 'Pendiente', closed: 'Realizado', rejected: 'Rechazado' };
-    return map[status] || status;
+  estadoLabel(ticket: any): string {
+    const status = (ticket.status || ticket.Status || '').toLowerCase();
+    if (status === 'closed') return 'Finalizado';
+    const assigned = ticket.assignedToId ?? ticket.AssignedToId;
+    if (assigned != null) return 'En proceso';
+    return 'Pendiente';
+  }
+
+  claseEstado(ticket: any): string {
+    const status = (ticket.status || ticket.Status || '').toLowerCase();
+    if (status === 'closed') return 'badge-finalizado';
+    const assigned = ticket.assignedToId ?? ticket.AssignedToId;
+    if (assigned != null) return 'badge-enproceso';
+    return 'badge-pendiente';
   }
 
   prioridadLabel(p: string): string {
